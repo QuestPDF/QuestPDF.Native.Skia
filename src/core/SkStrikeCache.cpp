@@ -30,8 +30,18 @@ using namespace sktext;
 
 SkStrikeCache* SkStrikeCache::GlobalStrikeCache() {
 #if defined(SK_ENABLE_THREADLOCAL_STRIKECACHE)
-    static thread_local auto* cache = new SkStrikeCache;
-    return cache;
+    // QuestPDF: the fork builds with skia_enable_threadlocal_strikecache=true by default (see
+    // gn/skia.gni), so each thread owns its own strike cache. A process-wide cache would make
+    // every glyph lookup take the same mutex, and both text layout and PDF
+    // drawing perform these lookups constantly, so parallel document rendering
+    // would serialize on that mutex. Per-thread caches are safe here because a
+    // document renders entirely on one thread and strikes never cross threads.
+    //
+    // Unlike upstream, which leaks a heap-allocated cache per thread, the value-type
+    // thread_local is destroyed on thread exit and returns the cache memory.
+    // SkGraphics::PurgeFontCache() and the font-cache limits apply to the calling thread only.
+    static thread_local SkStrikeCache cache;
+    return &cache;
 #else
     return SkContexts::GetGlobalSkContext()->priv().sharedState()->strikeCache();
 #endif
