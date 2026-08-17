@@ -35,7 +35,11 @@ declare_args() {
   skia_enable_sparse_strips = false
   skia_disable_tracing = is_official_build
   skia_enable_vello_shaders = false
-  skia_enable_threadlocal_strikecache = false
+
+  # QuestPDF: one glyph strike cache per thread instead of a process-wide one, so that
+  # documents generated in parallel do not serialize on the cache mutex.
+  skia_enable_threadlocal_strikecache = true
+
   skia_enable_packed_422_yuv = false
   skia_disable_vma_stl_shared_mutex = false
   skia_enable_winuwp = false
