@@ -246,6 +246,9 @@ DEF_TEST(QuestPDF_Paragraph_SoftHyphenNeverExceedsLayoutWidth, reporter) {
             std::string("inter") + kSoftHyphen + "national inter" + kSoftHyphen + "national",
             std::string("Donau") + kSoftHyphen + "dampf" + kSoftHyphen + "schiff" + kSoftHyphen +
                     "fahrts" + kSoftHyphen + "gesell" + kSoftHyphen + "schaft",
+            // Two soft hyphens in a row have no break opportunity between them, so a line that
+            // cannot fit the hyphen must not end at the first one either
+            std::string("aaa") + kSoftHyphen + kSoftHyphen + "bbb" + kSoftHyphen + " ccc",
     };
 
     size_t hyphenatedLines = 0;

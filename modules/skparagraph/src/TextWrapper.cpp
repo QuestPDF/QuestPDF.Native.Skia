@@ -299,6 +299,12 @@ void TextWrapper::lookAhead(SkScalar maxWidth,
                     wordsBeforeSoftHyphen = fWords;
                     clustersBeforeSoftHyphen = fClusters;
                     clustersBeforeSoftHyphen.trim(cluster);
+                    // In a run of soft hyphens, a line ending at an earlier one would still draw
+                    // the hyphen that does not fit
+                    while (!clustersBeforeSoftHyphen.empty() &&
+                           clustersBeforeSoftHyphen.endCluster()->isSoftHyphen()) {
+                        clustersBeforeSoftHyphen.trim(clustersBeforeSoftHyphen.endCluster());
+                    }
                 }
                 softHyphenBreakTooWide = tooWide;
                 fWords.extend(fClusters);
