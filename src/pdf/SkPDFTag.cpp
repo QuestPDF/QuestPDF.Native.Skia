@@ -263,6 +263,13 @@ SkPDFStructTree::SkPDFStructTree(SkPDF::StructureElementNode* node,
         fRoot = fArena.make<SkPDFStructElem>();
         fOutline = outline;
         this->move(*node, fRoot, false);
+
+        // Upstream writes a StructElem only when content was drawn into it or into one of its
+        // descendants, and prunes the rest. QuestPDF builds the tree deliberately and expects it
+        // to be written as given. So every StructElem is used.
+        fStructElemForElemId.foreach([this](int, SkPDFStructElem** structElem) {
+            (*structElem)->setUsed(fStructElemForElemId);
+        });
     }
 }
 
@@ -615,7 +622,10 @@ SkPDFIndirectReference SkPDFStructElem::emitStructElem(
 
             SkASSERT(false);
         }
-        dict.insertObject("K", std::move(kids));
+        // A StructElem without content has no kids; /K is optional.
+        if (kids->size() > 0) {
+            dict.insertObject("K", std::move(kids));
+        }
     }
 
     if (fAttributes) {
@@ -817,7 +827,8 @@ void make(SkPDFDocument* const doc, SkPDFStructElem* const structElem, STArray<7
             stack.pop_back();
         }
         Entry::Content content = create_header_content(structElem);
-        if (!content.fText.isEmpty()) {
+        // A heading without drawn content is not on any page, there is nothing to navigate to.
+        if (!content.fText.isEmpty() && content.fLocation.fPoint.isFinite()) {
             Entry e{std::move(content), level, structElem->fRef};
             stack.push_back(&stack.back()->fChildren.emplace_back(std::move(e)));
             return;

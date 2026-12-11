@@ -23,6 +23,7 @@
 #include "src/pdf/SkPDFUtils.h"
 #include "tools/fonts/FontToolUtils.h"
 
+#include <algorithm>
 #include <array>
 #include <memory>
 #include <utility>
@@ -153,6 +154,139 @@ DEF_TEST(SkPDF_tagged_table, r) {
     document->endPage();
     document->close();
     outputStream.flush();
+}
+
+// The structure tree is written as given, including the elements which no content was drawn into.
+// A table cell which draws nothing must stay in its row, otherwise the row ends up with fewer
+// cells than the other rows of the table (PDF/UA-1, 7.2: "table rows shall have the same number of
+// columns").
+DEF_TEST(SkPDF_tagged_keeps_elements_without_content, r) {
+    REQUIRE_PDF_DOCUMENT(SkPDF_tagged_keeps_elements_without_content, r);
+
+    SkPDF::Metadata metadata;
+    metadata.fTitle = "Tagged Table With Empty Cells";
+    metadata.fCreator = "Skia";
+    metadata.allowNoJpegs = true;
+    metadata.fOutline = SkPDF::Metadata::Outline::StructureElementHeaders;
+
+    int nextNodeId = 1;
+    auto makeElement = [&nextNodeId](const char* type) -> std::unique_ptr<PDFTag> {
+        auto element = std::make_unique<PDFTag>();
+        element->fNodeId = nextNodeId++;
+        element->fTypeString = type;
+        return element;
+    };
+
+    // Builds Table > (THead > TR > TH, TH), (TBody > TR > TD, TD ...) and returns the cells.
+    auto makeTable = [&makeElement](PDFTag* parent, int bodyRowCount) -> std::vector<PDFTag*> {
+        std::vector<PDFTag*> cells;
+        auto table = makeElement("Table");
+
+        auto head = makeElement("THead");
+        auto headRow = makeElement("TR");
+        for (int column = 0; column < 2; column++) {
+            auto cell = makeElement("TH");
+            cell->fAttributes.appendName("Table", "Scope", "Column");
+            cells.push_back(cell.get());
+            headRow->fChildVector.push_back(std::move(cell));
+        }
+        head->fChildVector.push_back(std::move(headRow));
+        table->fChildVector.push_back(std::move(head));
+
+        auto body = makeElement("TBody");
+        for (int row = 0; row < bodyRowCount; row++) {
+            auto bodyRow = makeElement("TR");
+            for (int column = 0; column < 2; column++) {
+                // Text is tagged as a paragraph inside of the cell, like QuestPDF does.
+                auto cell = makeElement("TD");
+                auto paragraph = makeElement("P");
+                cells.push_back(paragraph.get());
+                cell->fChildVector.push_back(std::move(paragraph));
+                bodyRow->fChildVector.push_back(std::move(cell));
+            }
+            body->fChildVector.push_back(std::move(bodyRow));
+        }
+        table->fChildVector.push_back(std::move(body));
+
+        parent->fChildVector.push_back(std::move(table));
+        return cells;
+    };
+
+    auto root = makeElement("Document");
+
+    // The first table has content in some cells only:
+    //   header:  "Name" | (blank)
+    //   row 1:   "a"    | (blank)
+    //   row 2:   (blank)| (blank)
+    //   row 3:   "e"    | "f"
+    std::vector<PDFTag*> cells = makeTable(root.get(), 3);
+    const char* cellText[] = {"Name", nullptr, "a", nullptr, nullptr, nullptr, "e", "f"};
+
+    // The second table draws nothing at all.
+    makeTable(root.get(), 1);
+
+    // A heading which draws nothing: it is written, but it is not on any page, so it must not
+    // get an outline entry. The heading with text does get one.
+    auto hiddenHeading = makeElement("H1");
+    hiddenHeading->fAlt = "Hidden heading";
+    root->fChildVector.push_back(std::move(hiddenHeading));
+    auto visibleHeading = makeElement("H1");
+    visibleHeading->fAlt = "Visible heading";
+    int visibleHeadingId = visibleHeading->fNodeId;
+    root->fChildVector.push_back(std::move(visibleHeading));
+
+    metadata.fStructureElementTreeRoot = root.get();
+
+    SkDynamicMemoryWStream outputStream;
+    sk_sp<SkDocument> document = SkPDF::MakeDocument(&outputStream, metadata);
+
+    SkPaint paint;
+    paint.setColor(SK_ColorBLACK);
+    SkFont font(ToolUtils::DefaultTypeface(), 14);
+    SkCanvas* canvas = document->beginPage(612, 792);
+    for (size_t i = 0; i < cells.size(); i++) {
+        if (!cellText[i]) {
+            continue;
+        }
+        SkPDF::SetNodeId(canvas, cells[i]->fNodeId);
+        canvas->drawString(cellText[i], 72 + 144 * (i % 2), 72 + 24 * (i / 2), font, paint);
+    }
+    SkPDF::SetNodeId(canvas, visibleHeadingId);
+    canvas->drawString("Visible heading", 72, 400, font, paint);
+    document->endPage();
+    document->close();
+
+    sk_sp<SkData> pdfData = outputStream.detachAsData();
+    SkSpan data(static_cast<const char*>(pdfData->data()), pdfData->size());
+
+    auto count = [&data](SkSpan<const char> needle) -> int {
+        int found = 0;
+        auto begin = data.begin();
+        while ((begin = std::search(begin, data.end(), needle.begin(), needle.end() - 1))
+               != data.end())
+        {
+            ++begin;
+            ++found;
+        }
+        return found;
+    };
+
+    // Both tables are complete: 1 header row and 3 body rows, 1 header row and 1 body row.
+    REPORTER_ASSERT(r, count(SkSpan("/S /Table\n")) == 2);
+    REPORTER_ASSERT(r, count(SkSpan("/S /THead\n")) == 2);
+    REPORTER_ASSERT(r, count(SkSpan("/S /TBody\n")) == 2);
+    REPORTER_ASSERT(r, count(SkSpan("/S /TR\n")) == 6);
+    REPORTER_ASSERT(r, count(SkSpan("/S /TH\n")) == 4);
+    REPORTER_ASSERT(r, count(SkSpan("/S /TD\n")) == 8);
+    REPORTER_ASSERT(r, count(SkSpan("/S /P\n")) == 8);
+    REPORTER_ASSERT(r, count(SkSpan("/S /H1\n")) == 2);
+
+    // An element without content has no kids. It must not write an empty /K array.
+    REPORTER_ASSERT(r, count(SkSpan("/K []")) == 0);
+
+    // Only the heading which was drawn is in the outline.
+    REPORTER_ASSERT(r, count(SkSpan("/Title (Visible heading)")) == 1);
+    REPORTER_ASSERT(r, count(SkSpan("/Title (Hidden heading)")) == 0);
 }
 
 #endif
