@@ -19,6 +19,7 @@
 #include "src/utils/SkOSPath.h"
 
 #include <cmath>
+#include <cstring>
 
 #if defined(HAVE_VIDEO_DECODER)
     #include "experimental/ffmpeg/SkVideoDecoder.h"
@@ -191,8 +192,18 @@ sk_sp<FileResourceProvider> FileResourceProvider::Make(SkString base_dir, ImageD
 FileResourceProvider::FileResourceProvider(SkString base_dir, ImageDecodeStrategy strat)
         : fDir(std::move(base_dir)), fStrategy(strat) {}
 
+// Resource paths come from the document being rendered (an SVG href, a Lottie asset), so they
+// cannot be trusted. Without "..", a path appended to the base directory cannot leave it.
+static bool may_leave_base_dir(const char path[]) {
+    return path && strstr(path, "..");
+}
+
 sk_sp<SkData> FileResourceProvider::load(const char resource_path[],
                                          const char resource_name[]) const {
+    if (may_leave_base_dir(resource_path) || may_leave_base_dir(resource_name)) {
+        return nullptr;
+    }
+
     const auto full_dir  = SkOSPath::Join(fDir.c_str()    , resource_path),
                full_path = SkOSPath::Join(full_dir.c_str(), resource_name);
     return SkData::MakeFromFileName(full_path.c_str());
