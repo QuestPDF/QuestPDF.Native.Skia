@@ -211,6 +211,13 @@ public:
     }
 };
 
+/**
+ * Loads resources from files located in base_dir or in any of its subdirectories.
+ *
+ * Resource paths are treated as untrusted input: a path containing ".." (for example
+ * "../secret.png") is never opened, and load() returns nullptr instead. Symbolic links placed
+ * inside base_dir are followed.
+ */
 class FileResourceProvider final : public ResourceProvider {
 public:
     // To decode images, clients must call SkCodecs::Register() before calling Make.
