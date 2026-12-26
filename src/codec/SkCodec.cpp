@@ -164,6 +164,20 @@ bool HasDecoder(std::string_view id) {
 
 }  // namespace SkCodecs
 
+// QuestPDF: a small file can declare huge dimensions, and decoding it would use gigabytes of memory.
+// All encoded images are opened here (also the ones embedded in SVG files and fonts), and only the
+// header has been read at this point, so images above this limit are refused before decoding.
+static constexpr int64_t kMaxImagePixels = 150'000'000;
+
+static std::unique_ptr<SkCodec> enforce_pixel_limit(std::unique_ptr<SkCodec> codec,
+                                                    SkCodec::Result* outResult) {
+    if (codec && codec->dimensions().area() > kMaxImagePixels) {
+        *outResult = SkCodec::kOutOfMemory;
+        return nullptr;
+    }
+    return codec;
+}
+
 std::unique_ptr<SkCodec> SkCodec::MakeFromStream(
         std::unique_ptr<SkStream> stream, Result* outResult,
         SkPngChunkReader* chunkReader, SelectionPolicy selectionPolicy) {
@@ -222,19 +236,23 @@ std::unique_ptr<SkCodec> SkCodec::MakeFromStream(
         if (proc.isFormat(buffer, bytesRead)) {
             // Some formats are special, since we want to be able to provide an extra parameter.
             if (proc.id == "png") {
-                return proc.makeFromStream(std::move(stream), outResult, chunkReader);
+                return enforce_pixel_limit(
+                        proc.makeFromStream(std::move(stream), outResult, chunkReader), outResult);
             } else if (proc.id == "heif" || proc.id == "gif") {
-                return proc.makeFromStream(std::move(stream), outResult, &selectionPolicy);
+                return enforce_pixel_limit(
+                        proc.makeFromStream(std::move(stream), outResult, &selectionPolicy),
+                        outResult);
             } else if (proc.id == "raw") {
                 rawFallback = proc.makeFromStream;
                 continue;
             }
-            return proc.makeFromStream(std::move(stream), outResult, nullptr);
+            return enforce_pixel_limit(proc.makeFromStream(std::move(stream), outResult, nullptr),
+                                       outResult);
         }
     }
     if (rawFallback != nullptr) {
         // Fallback to raw.
-        return rawFallback(std::move(stream), outResult, nullptr);
+        return enforce_pixel_limit(rawFallback(std::move(stream), outResult, nullptr), outResult);
     }
 
     if (bytesRead < bytesToRead) {

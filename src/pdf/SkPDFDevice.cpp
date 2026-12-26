@@ -212,7 +212,10 @@ sk_sp<SkImage> mask_to_greyscale_image(SkMaskBuilder* mask, SkPDFDocument* doc) 
 sk_sp<SkImage> alpha_image_to_greyscale_image(const SkImage* mask) {
     int w = mask->width(), h = mask->height();
     SkBitmap greyBitmap;
-    greyBitmap.allocPixels(SkImageInfo::Make(w, h, kGray_8_SkColorType, kOpaque_SkAlphaType));
+    if (!greyBitmap.tryAllocPixels(
+                SkImageInfo::Make(w, h, kGray_8_SkColorType, kOpaque_SkAlphaType))) {
+        return nullptr;
+    }
     // TODO: support gpu images in pdf
     if (!mask->readPixels(nullptr, SkImageInfo::MakeA8(w, h),
                           greyBitmap.getPixels(), greyBitmap.rowBytes(), 0, 0)) {
@@ -1613,7 +1616,9 @@ static SkSize rect_to_size(const SkRect& r) { return {r.width(), r.height()}; }
 static sk_sp<SkImage> color_filter(const SkImage* image,
                                    SkColorFilter* colorFilter) {
     auto surface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(image->dimensions()));
-    SkASSERT(surface);
+    if (!surface) {
+        return nullptr;  // the image is too large
+    }
     SkCanvas* canvas = surface->getCanvas();
     canvas->clear(SK_ColorTRANSPARENT);
     SkPaint paint;
@@ -1689,6 +1694,9 @@ void SkPDFDevice::internalDrawImageRect(SkKeyedImage imageSubset,
         // must blend alpha image and shader before applying colorfilter.
         auto surface =
                 SkSurfaces::Raster(SkImageInfo::MakeN32Premul(imageSubset.image()->dimensions()));
+        if (!surface) {
+            return;  // the image is too large
+        }
         SkCanvas* canvas = surface->getCanvas();
         SkPaint tmpPaint;
         // In the case of alpha images with shaders, the shader's coordinate

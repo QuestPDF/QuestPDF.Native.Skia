@@ -6,12 +6,14 @@
  */
 
 #include "include/codec/SkAndroidCodec.h"
+#include "include/codec/SkBmpDecoder.h"
 #include "include/codec/SkCodec.h"
 #include "include/codec/SkEncodedImageFormat.h"
 #include "include/codec/SkGifDecoder.h"
 #include "include/codec/SkJpegDecoder.h"
 #include "include/codec/SkPngChunkReader.h"
 #include "include/codec/SkPngDecoder.h"
+#include "include/codec/SkWbmpDecoder.h"
 #include "include/core/SkAlphaType.h"
 #include "include/core/SkBitmap.h"
 #include "include/core/SkCanvas.h"
@@ -1299,7 +1301,9 @@ DEF_TEST(Codec_wbmp_max_size, r) {
                                           0x83, 0xFF, 0x7F,     // W: 65535
                                           0x83, 0xFF, 0x7F };   // H: 65535
     std::unique_ptr<SkStream> stream(new SkMemoryStream(maxSizeWbmp, sizeof(maxSizeWbmp), false));
-    std::unique_ptr<SkCodec> codec(SkCodec::MakeFromStream(std::move(stream)));
+    // QuestPDF: use the decoder directly, SkCodec::MakeFromStream refuses images above 150 megapixels
+    SkCodec::Result result;
+    std::unique_ptr<SkCodec> codec(SkWbmpDecoder::Decode(std::move(stream), &result));
 
     REPORTER_ASSERT(r, codec);
     if (!codec) return;
@@ -1313,7 +1317,7 @@ DEF_TEST(Codec_wbmp_max_size, r) {
                                          0x84, 0x80, 0x00,     // W: 65536
                                          0x84, 0x80, 0x00 };   // H: 65536
     stream = std::make_unique<SkMemoryStream>(tooBigWbmp, sizeof(tooBigWbmp), false);
-    codec = SkCodec::MakeFromStream(std::move(stream));
+    codec = SkWbmpDecoder::Decode(std::move(stream), &result);
 
     REPORTER_ASSERT(r, !codec);
 }
@@ -3006,7 +3010,10 @@ DEF_TEST(Codec_Bmp_b511820841, r) {
     buffer[24] = (dim >> 16) & 0xFF;
     buffer[25] = (dim >> 24) & 0xFF;
 
-    auto codec = SkCodec::MakeFromStream(SkMemoryStream::MakeDirect(buffer.data(), buffer.size()));
+    // QuestPDF: use the decoder directly, SkCodec::MakeFromStream refuses images above 150 megapixels
+    SkCodec::Result result;
+    auto codec = SkBmpDecoder::Decode(SkMemoryStream::MakeDirect(buffer.data(), buffer.size()),
+                                      &result);
     REPORTER_ASSERT(r, codec);
     if (!codec) {
         return;
@@ -3162,3 +3169,39 @@ DEF_TEST(Codec_budgeted_buffer, r) {
     REPORTER_ASSERT(r, moveAssigned.size() == 0);
     REPORTER_ASSERT(r, moveAssigned.data() == nullptr);
 }
+
+#if defined(SK_CODEC_DECODES_BMP)
+// QuestPDF: images above 150 megapixels are refused when they are opened, before decoding.
+DEF_TEST(Codec_refusesTooLargeImages, r) {
+    auto open = [](int32_t width, int32_t height, SkCodec::Result* result) {
+        // only the headers of a 32-bit BMP file, without any pixels
+        SkDynamicMemoryWStream stream;
+        stream.writeText("BM");
+        stream.write32(54);      // file size
+        stream.write32(0);       // reserved
+        stream.write32(54);      // offset of the pixels
+        stream.write32(40);      // size of the info header
+        stream.write32(width);
+        stream.write32(height);
+        stream.write16(1);       // planes
+        stream.write16(32);      // bits per pixel
+        for (int i = 0; i < 6; ++i) {
+            stream.write32(0);   // no compression, default values
+        }
+        return SkCodec::MakeFromStream(stream.detachAsStream(), result);
+    };
+
+    SkCodec::Result result;
+
+    auto codec = open(15'000, 10'000, &result);
+    REPORTER_ASSERT(r, codec);
+    REPORTER_ASSERT(r, result == SkCodec::kSuccess);
+    REPORTER_ASSERT(r, codec && codec->dimensions() == SkISize::Make(15'000, 10'000));
+
+    // the number of pixels of the last one does not fit in a 32-bit integer
+    for (SkISize size : {SkISize{15'000, 10'001}, SkISize{30'000, 30'000}, SkISize{65'535, 65'535}}) {
+        REPORTER_ASSERT(r, !open(size.width(), size.height(), &result));
+        REPORTER_ASSERT(r, result == SkCodec::kOutOfMemory);
+    }
+}
+#endif

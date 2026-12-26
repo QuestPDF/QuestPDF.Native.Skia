@@ -11,11 +11,14 @@
 #include "include/core/SkBitmap.h"
 #include "include/core/SkCanvas.h"
 #include "include/core/SkColor.h"
+#include "include/core/SkColorFilter.h"
 #include "include/core/SkData.h"
 #include "include/core/SkDocument.h"
 #include "include/core/SkExecutor.h"
 #include "include/core/SkFont.h"
 #include "include/core/SkImage.h" // IWYU pragma: keep
+#include "include/core/SkImageGenerator.h"
+#include "include/core/SkImageInfo.h"
 #include "include/core/SkPaint.h"
 #include "include/core/SkRefCnt.h"
 #include "include/core/SkStream.h"
@@ -276,6 +279,49 @@ DEF_TEST(SkPDF_abort_jobs, rep) {
     auto doc = SkPDF::MakeDocument(&dst, metadata);
     doc->beginPage(612, 792)->drawImage(b.asImage(), 0, 0);
     doc->abort();
+}
+
+// The dimensions of an image come from its file. When the bitmap for such an image is too large to
+// allocate, the document must still be written, instead of aborting the process.
+DEF_TEST(SkPDF_image_too_large_to_allocate, r) {
+    REQUIRE_PDF_DOCUMENT(SkPDF_image_too_large_to_allocate, r);
+
+    class HugeImageGenerator final : public SkImageGenerator {
+    public:
+        // Skia does not allocate bitmaps larger than 2 GB
+        explicit HugeImageGenerator(SkColorType colorType)
+                : SkImageGenerator(SkImageInfo::Make(
+                          60000, 60000, colorType,
+                          colorType == kGray_8_SkColorType ? kOpaque_SkAlphaType
+                                                           : kPremul_SkAlphaType)) {}
+
+    protected:
+        bool onGetPixels(const SkImageInfo&, void*, size_t, const Options&) override {
+            return false;
+        }
+    };
+
+    for (SkColorType colorType : {kN32_SkColorType, kGray_8_SkColorType, kAlpha_8_SkColorType}) {
+        for (bool useColorFilter : {false, true}) {
+            auto image = SkImages::DeferredFromGenerator(
+                    std::make_unique<HugeImageGenerator>(colorType));
+            REPORTER_ASSERT(r, image);
+
+            SkPaint paint;
+            if (useColorFilter) {
+                paint.setColorFilter(SkColorFilters::Blend(SK_ColorRED, SkBlendMode::kSrcIn));
+            }
+
+            SkDynamicMemoryWStream wStream;
+            auto doc = SkPDF::MakeDocument(&wStream, SkPDF::JPEG::MetadataWithCallbacks());
+            doc->beginPage(612, 792)->drawImageRect(
+                    image, SkRect::MakeWH(100, 100), SkSamplingOptions(), &paint);
+            doc->close();
+
+            sk_sp<SkData> data(wStream.detachAsData());
+            REPORTER_ASSERT(r, contains(data->bytes(), data->size(), "%%EOF"));
+        }
+    }
 }
 
 #endif // SK_SUPPORT_PDF

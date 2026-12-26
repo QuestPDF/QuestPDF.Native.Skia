@@ -347,19 +347,27 @@ SkBitmap to_pixels(const SkImage* image) {
     SkBitmap bm;
     int w = image->width(),
         h = image->height();
+    SkImageInfo info;
     switch (image->colorType()) {
         case kAlpha_8_SkColorType:
-            bm.allocPixels(SkImageInfo::MakeA8(w, h));
+            info = SkImageInfo::MakeA8(w, h);
             break;
         case kGray_8_SkColorType:
-            bm.allocPixels(SkImageInfo::Make(w, h, kGray_8_SkColorType, kOpaque_SkAlphaType));
+            info = SkImageInfo::Make(w, h, kGray_8_SkColorType, kOpaque_SkAlphaType);
             break;
         default: {
             // TODO: makeColorSpace(sRGB) or actually tag the images
             SkAlphaType at = bm.isOpaque() ? kOpaque_SkAlphaType : kUnpremul_SkAlphaType;
-            bm.allocPixels(
-                SkImageInfo::Make(w, h, kBGRA_8888_SkColorType, at, image->refColorSpace()));
+            info = SkImageInfo::Make(w, h, kBGRA_8888_SkColorType, at, image->refColorSpace());
         }
+    }
+    // The dimensions come from the image file, so they cannot be trusted. allocPixels would abort
+    // the process when the bitmap is too large. The page already refers to this image, so it must
+    // be written anyway: use a single transparent pixel, which is stretched to the image area.
+    if (!bm.tryAllocPixels(info)) {
+        bm.allocPixels(SkImageInfo::MakeA8(1, 1));
+        bm.eraseColor(SK_ColorTRANSPARENT);
+        return bm;
     }
     // TODO: support GPU images in PDFs
     if (!image->readPixels(nullptr, bm.pixmap(), 0, 0)) {
