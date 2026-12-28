@@ -48,7 +48,7 @@ protected:
 private:
     explicit SkSVGPoly(SkSVGTag);
 
-    mutable SkPath fPath;  // mutated in onDraw(), to apply inherited fill types.
+    SkPath fPath;
 
     using INHERITED = SkSVGShape;
 };

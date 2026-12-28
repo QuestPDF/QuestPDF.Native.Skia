@@ -168,6 +168,17 @@ SkSVGRenderContext::SkSVGRenderContext(SkCanvas* canvas,
                                        const SkSVGPresentationContext& pctx,
                                        const OBBScope& obbs,
                                        const sk_sp<SkShapers::Factory>& fact)
+        : SkSVGRenderContext(canvas, fmgr, rp, mapper, lctx, pctx, obbs, fact, &fOwnDrawingState) {}
+
+SkSVGRenderContext::SkSVGRenderContext(SkCanvas* canvas,
+                                       const sk_sp<SkFontMgr>& fmgr,
+                                       const sk_sp<skresources::ResourceProvider>& rp,
+                                       const SkSVGIDMapper& mapper,
+                                       const SkSVGLengthContext& lctx,
+                                       const SkSVGPresentationContext& pctx,
+                                       const OBBScope& obbs,
+                                       const sk_sp<SkShapers::Factory>& fact,
+                                       DrawingState* state)
         : fFontMgr(fmgr)
         , fTextShapingFactory(fact)
         , fResourceProvider(rp)
@@ -176,7 +187,8 @@ SkSVGRenderContext::SkSVGRenderContext(SkCanvas* canvas,
         , fPresentationContext(pctx)
         , fCanvas(canvas)
         , fCanvasSaveCount(canvas->getSaveCount())
-        , fOBBScope(obbs) {}
+        , fOBBScope(obbs)
+        , fDrawingState(state) {}
 
 SkSVGRenderContext::SkSVGRenderContext(const SkSVGRenderContext& other)
         : SkSVGRenderContext(other.fCanvas,
@@ -186,7 +198,8 @@ SkSVGRenderContext::SkSVGRenderContext(const SkSVGRenderContext& other)
                              *other.fLengthContext,
                              *other.fPresentationContext,
                              other.fOBBScope,
-                             other.fTextShapingFactory) {}
+                             other.fTextShapingFactory,
+                             other.fDrawingState) {}
 
 SkSVGRenderContext::SkSVGRenderContext(const SkSVGRenderContext& other, SkCanvas* canvas)
         : SkSVGRenderContext(canvas,
@@ -196,7 +209,8 @@ SkSVGRenderContext::SkSVGRenderContext(const SkSVGRenderContext& other, SkCanvas
                              *other.fLengthContext,
                              *other.fPresentationContext,
                              other.fOBBScope,
-                             other.fTextShapingFactory) {}
+                             other.fTextShapingFactory,
+                             other.fDrawingState) {}
 
 SkSVGRenderContext::SkSVGRenderContext(const SkSVGRenderContext& other, const SkSVGNode* node)
         : SkSVGRenderContext(other.fCanvas,
@@ -206,7 +220,8 @@ SkSVGRenderContext::SkSVGRenderContext(const SkSVGRenderContext& other, const Sk
                              *other.fLengthContext,
                              *other.fPresentationContext,
                              OBBScope{node, this},
-                             other.fTextShapingFactory) {}
+                             other.fTextShapingFactory,
+                             other.fDrawingState) {}
 
 SkSVGRenderContext::~SkSVGRenderContext() {
     fCanvas->restoreToCount(fCanvasSaveCount);
@@ -215,9 +230,10 @@ SkSVGRenderContext::~SkSVGRenderContext() {
 SkSVGRenderContext::BorrowedNode SkSVGRenderContext::findNodeById(const SkSVGIRI& iri) const {
     if (iri.type() != SkSVGIRI::Type::kLocal) {
         SkDEBUGF("non-local iri references not currently supported");
-        return BorrowedNode(nullptr);
+        return BorrowedNode(*this, nullptr);
     }
-    return BorrowedNode(fIDMapper.find(iri.iri()));
+    const sk_sp<SkSVGNode>* node = fIDMapper.find(iri.iri());
+    return BorrowedNode(*this, node ? node->get() : nullptr);
 }
 
 void SkSVGRenderContext::applyPresentationAttributes(const SkSVGPresentationAttributes& attrs,
@@ -432,7 +448,8 @@ std::optional<SkPaint> SkSVGRenderContext::commonPaint(const SkSVGPaint& paint_s
                                      *fLengthContext,
                                      pctx,
                                      fOBBScope,
-                                     fTextShapingFactory);
+                                     fTextShapingFactory,
+                                     fDrawingState);
 
         const auto node = this->findNodeById(paint_selector.iri());
         if (!node || !node->asPaint(local_ctx, &p)) {

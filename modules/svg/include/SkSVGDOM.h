@@ -90,6 +90,12 @@ public:
 
     void render(SkCanvas*) const;
 
+    /**
+     * Render with the given container size, without storing it. In contrast to setContainerSize(),
+     * it is safe to call this method on the same object from many threads at the same time.
+     */
+    void render(SkCanvas*, const SkSize& containerSize) const;
+
     /** Render the node with the given id as if it were the only child of the root. */
     void renderNode(SkCanvas*, SkSVGPresentationContext&, const char* id) const;
 

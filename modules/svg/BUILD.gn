@@ -52,6 +52,7 @@ if (skia_enable_svg && skia_use_expat) {
 
         configs = [ "../..:skia_private" ]
         sources = [
+          "tests/Drawing.cpp",
           "tests/Filters.cpp",
           "tests/Image.cpp",
           "tests/PaintServer.cpp",

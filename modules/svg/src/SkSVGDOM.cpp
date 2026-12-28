@@ -468,9 +468,13 @@ SkSVGDOM::SkSVGDOM(sk_sp<SkSVGSVG> root,
 sk_sp<SkSVGDOM> SkSVGDOM::MakeFromStream(SkStream& str) { return Builder().make(str); }
 
 void SkSVGDOM::render(SkCanvas* canvas) const {
+    this->render(canvas, fContainerSize);
+}
+
+void SkSVGDOM::render(SkCanvas* canvas, const SkSize& containerSize) const {
     TRACE_EVENT0("skia", TRACE_FUNC);
     if (fRoot) {
-        SkSVGLengthContext       lctx(fContainerSize);
+        SkSVGLengthContext       lctx(containerSize);
         SkSVGPresentationContext pctx;
         fRoot->render(SkSVGRenderContext(canvas,
                                          fFontMgr,

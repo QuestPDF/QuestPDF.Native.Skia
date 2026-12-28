@@ -105,39 +105,56 @@ public:
     };
     void applyPresentationAttributes(const SkSVGPresentationAttributes&, uint32_t flags);
 
-    // Scoped wrapper that temporarily clears the original node reference.
+    class BorrowedNode;
+
+    // State of a single drawing operation, shared by all of its contexts. It is never stored in
+    // the SVG nodes: the same SkSVGDOM can be drawn by many threads at the same time.
+    struct DrawingState {
+        const BorrowedNode* fLastBorrowedNode = nullptr;
+    };
+
+    // Scoped reference to a node. The node cannot be borrowed again by the same drawing operation
+    // until this object is destroyed. Borrowed nodes form a list, from the last to the first one.
     class BorrowedNode {
     public:
-        explicit BorrowedNode(sk_sp<SkSVGNode>* node)
-            : fOwner(node) {
-            if (fOwner) {
-                fBorrowed = std::move(*fOwner);
-                *fOwner = nullptr;
-            }
+        BorrowedNode(const SkSVGRenderContext& ctx, const SkSVGNode* node)
+                : fState(ctx.fDrawingState)
+                , fPrevious(fState->fLastBorrowedNode)
+                , fNode(IsBorrowed(fPrevious, node) ? nullptr : node) {
+            fState->fLastBorrowedNode = this;
         }
 
         ~BorrowedNode() {
-            if (fOwner) {
-                *fOwner = std::move(fBorrowed);
-            }
+            SkASSERT(fState->fLastBorrowedNode == this);
+            fState->fLastBorrowedNode = fPrevious;
         }
 
-        const SkSVGNode* get() const { return fBorrowed.get(); }
-        const SkSVGNode* operator->() const { return fBorrowed.get(); }
-        const SkSVGNode& operator*() const { return *fBorrowed; }
+        const SkSVGNode* get() const { return fNode; }
+        const SkSVGNode* operator->() const { return fNode; }
+        const SkSVGNode& operator*() const { return *fNode; }
 
-        explicit operator bool() const { return !!fBorrowed; }
+        explicit operator bool() const { return !!fNode; }
 
     private:
         // noncopyable
         BorrowedNode(const BorrowedNode&)      = delete;
         BorrowedNode& operator=(BorrowedNode&) = delete;
 
-        sk_sp<SkSVGNode>* fOwner;
-        sk_sp<SkSVGNode>  fBorrowed;
+        static bool IsBorrowed(const BorrowedNode* last, const SkSVGNode* node) {
+            for (; last; last = last->fPrevious) {
+                if (last->fNode == node) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        DrawingState*       fState;
+        const BorrowedNode* fPrevious;
+        const SkSVGNode*    fNode;
     };
 
-    // Note: the id->node association is cleared for the lifetime of the returned value
+    // Note: the node cannot be found again for the lifetime of the returned value
     // (effectively breaks reference cycles, assuming appropriate return value scoping).
     BorrowedNode findNodeById(const SkSVGIRI&) const;
 
@@ -198,6 +215,17 @@ private:
     void* operator new(size_t, void*)                        = delete;
     SkSVGRenderContext& operator=(const SkSVGRenderContext&) = delete;
 
+    // Continues the drawing operation described by the provided state.
+    SkSVGRenderContext(SkCanvas*,
+                       const sk_sp<SkFontMgr>&,
+                       const sk_sp<skresources::ResourceProvider>&,
+                       const SkSVGIDMapper&,
+                       const SkSVGLengthContext&,
+                       const SkSVGPresentationContext&,
+                       const OBBScope&,
+                       const sk_sp<SkShapers::Factory>&,
+                       DrawingState*);
+
     void applyOpacity(SkScalar opacity, uint32_t flags, bool hasFilter);
     void applyFilter(const SkSVGFuncIRI&);
     void applyClip(const SkSVGFuncIRI&);
@@ -224,6 +252,10 @@ private:
 
     // Current object bounding box scope.
     const OBBScope                                fOBBScope;
+
+    // Used only by the outermost context, which starts the drawing operation.
+    DrawingState                                  fOwnDrawingState;
+    DrawingState* const                           fDrawingState;
 };
 
 #endif // SkSVGRenderContext_DEFINED
