@@ -9,7 +9,7 @@ COMMON_ARGS='
     is_official_build=true
     is_component_build=false
     is_debug=false
-    skia_enable_optimize_size=true
+    skia_enable_optimize_size=false
     skia_enable_tools=true
     skia_use_system_expat=false
     skia_use_system_icu=false
@@ -53,7 +53,7 @@ COMMON_ARGS='
     skia_lex=false
     skia_use_partition_alloc=false
     skia_use_fonthost_mac=true
-    extra_cflags=["-fPIC", "-fno-rtti"]'
+    extra_cflags=["-Os", "-fPIC", "-fno-rtti"]'
 
 mkdir -p out/release
 bin/gn gen out/release --args="$COMMON_ARGS"
