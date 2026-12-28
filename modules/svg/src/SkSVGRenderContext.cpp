@@ -154,6 +154,16 @@ static sk_sp<SkPathEffect> dash_effect(const SkSVGPresentationAttributes& props,
     return SkDashPathEffect::Make(intervals, phase);
 }
 
+// The number of effects which are evaluated. An effect used as an input many times is also evaluated
+// many times, so it can grow exponentially.
+int count_effects(const SkImageFilter* filter, int limit) {
+    int count = 1;
+    for (int i = 0; filter && i < filter->countInputs() && count <= limit; ++i) {
+        count += count_effects(filter->getInput(i), limit - count);
+    }
+    return count;
+}
+
 }  // namespace
 
 SkSVGPresentationContext::SkSVGPresentationContext()
@@ -168,7 +178,7 @@ SkSVGRenderContext::SkSVGRenderContext(SkCanvas* canvas,
                                        const SkSVGPresentationContext& pctx,
                                        const OBBScope& obbs,
                                        const sk_sp<SkShapers::Factory>& fact)
-        : SkSVGRenderContext(canvas, fmgr, rp, mapper, lctx, pctx, obbs, fact, &fOwnDrawingState) {}
+        : SkSVGRenderContext(canvas, fmgr, rp, mapper, lctx, pctx, obbs, fact, nullptr) {}
 
 SkSVGRenderContext::SkSVGRenderContext(SkCanvas* canvas,
                                        const sk_sp<SkFontMgr>& fmgr,
@@ -188,7 +198,8 @@ SkSVGRenderContext::SkSVGRenderContext(SkCanvas* canvas,
         , fCanvas(canvas)
         , fCanvasSaveCount(canvas->getSaveCount())
         , fOBBScope(obbs)
-        , fDrawingState(state) {}
+        , fOwnDrawingState(state ? nullptr : std::make_unique<DrawingState>())
+        , fDrawingState(state ? state : fOwnDrawingState.get()) {}
 
 SkSVGRenderContext::SkSVGRenderContext(const SkSVGRenderContext& other)
         : SkSVGRenderContext(other.fCanvas,
@@ -225,6 +236,102 @@ SkSVGRenderContext::SkSVGRenderContext(const SkSVGRenderContext& other, const Sk
 
 SkSVGRenderContext::~SkSVGRenderContext() {
     fCanvas->restoreToCount(fCanvasSaveCount);
+    fDrawingState->fOpenLayers -= fOpenLayers;
+}
+
+bool SkSVGRenderContext::spendWork(int64_t work) const {
+    if (this->limitExceeded() || work > fDrawingState->fRemainingWork) {
+        return this->exceedLimit();
+    }
+    fDrawingState->fRemainingWork -= work;
+    return true;
+}
+
+bool SkSVGRenderContext::spendFilter(const SkImageFilter* filter, const SkRect& bounds,
+                                     double effectCost) const {
+    // Limited also when the filter is not visible, because all effects are still visited.
+    const int effects = count_effects(filter, Limits::kMaxFilterWork);
+    if (effects > Limits::kMaxFilterWork) {
+        return this->exceedLimit();
+    }
+
+    SkRect visible = fCanvas->getTotalMatrix().mapRect(bounds);
+    if (visible.intersect(SkRect::Make(fCanvas->getDeviceClipBounds()))) {
+        const SkISize canvas = fCanvas->getBaseLayerSize();
+        const double area = static_cast<double>(visible.width()) * visible.height() /
+                            canvas.width() / canvas.height();
+        // The bitmap of the result costs as much as about 10 effects.
+        fDrawingState->fRemainingFilterWork -= area * effectCost * (10 + effects);
+    }
+    return fDrawingState->fRemainingFilterWork >= 0 || this->exceedLimit();
+}
+
+bool SkSVGRenderContext::spendDashes(double length) const {
+    const SkSVGDashArray& dashes = *fPresentationContext->fInherited.fStrokeDashArray;
+    double period = 0;
+    if (dashes.type() == SkSVGDashArray::Type::kDashArray) {
+        for (const auto& dash : dashes.dashArray()) {
+            period += fLengthContext->resolve(dash, SkSVGLengthContext::LengthType::kOther);
+        }
+    }
+    if (!(period > 0)) {
+        // Such a stroke is solid.
+        return true;
+    }
+
+    // Every two values of the list describe one dash. The comparison is also false for NaN.
+    const double count = length * dashes.dashArray().size() / (2 * period);
+    if (!(count <= static_cast<double>(fDrawingState->fRemainingWork))) {
+        return this->exceedLimit();
+    }
+    return this->spendWork(static_cast<int64_t>(count));
+}
+
+bool SkSVGRenderContext::saveLayer(const SkRect* bounds, const SkPaint* paint) {
+    if (fDrawingState->fOpenLayers >= Limits::kMaxOpenLayers ||
+        !this->spendWork(Limits::kLayerWork)) {
+        return this->exceedLimit();
+    }
+
+    // Balanced in the destructor, via restoreToCount().
+    fCanvas->saveLayer(bounds, paint);
+    fOpenLayers++;
+    fDrawingState->fOpenLayers++;
+    return true;
+}
+
+std::optional<SkPath> SkSVGRenderContext::combinePaths(const SkPath& a, const SkPath& b,
+                                                       SkPathOp op) const {
+    // All segments are compared with each other.
+    const int64_t points = a.countPoints() + b.countPoints();
+    if (!this->spendWork(points + points * points / 50)) {
+        return std::nullopt;
+    }
+    return Op(a, b, op);
+}
+
+sk_sp<SkImage> SkSVGRenderContext::loadImage(const SkSVGIRI& href, ImageDecoder decode) const {
+    // Images are as slow to draw as masks.
+    if (!this->spendWork(4 * Limits::kLayerWork)) {
+        return nullptr;
+    }
+
+    if (const sk_sp<SkImage>* image = fDrawingState->fImages.find(href.iri())) {
+        return *image;
+    }
+
+    const sk_sp<SkImage> image = decode(fResourceProvider, href);
+    fDrawingState->fImages.set(href.iri(), image);
+
+    if (image) {
+        fDrawingState->fRemainingImagePixels -= static_cast<int64_t>(image->width()) *
+                                                image->height();
+        if (fDrawingState->fRemainingImagePixels < 0) {
+            this->exceedLimit();
+            return nullptr;
+        }
+    }
+    return image;
 }
 
 SkSVGRenderContext::BorrowedNode SkSVGRenderContext::findNodeById(const SkSVGIRI& iri) const {
@@ -326,8 +433,7 @@ void SkSVGRenderContext::applyOpacity(SkScalar opacity, uint32_t flags, bool has
         // Expensive, layer-based fall back.
         SkPaint opacityPaint;
         opacityPaint.setAlphaf(SkTPin(opacity, 0.0f, 1.0f));
-        // Balanced in the destructor, via restoreToCount().
-        fCanvas->saveLayer(nullptr, &opacityPaint);
+        this->saveLayer(nullptr, &opacityPaint);
     }
 }
 
@@ -346,8 +452,7 @@ void SkSVGRenderContext::applyFilter(const SkSVGFuncIRI& filter) {
     if (imageFilter) {
         SkPaint filterPaint;
         filterPaint.setImageFilter(imageFilter);
-        // Balanced in the destructor, via restoreToCount().
-        fCanvas->saveLayer(nullptr, &filterPaint);
+        this->saveLayer(nullptr, &filterPaint);
     }
 }
 
@@ -398,8 +503,10 @@ void SkSVGRenderContext::applyMask(const SkSVGFuncIRI& mask) {
     const auto* mask_node = static_cast<const SkSVGMask*>(node.get());
     const auto mask_bounds = mask_node->bounds(*this);
 
-    // Isolation/mask layer.
-    fCanvas->saveLayer(mask_bounds, nullptr);
+    // Isolation/mask layer. Masks are much slower than other layers.
+    if (!this->spendWork(4 * Limits::kLayerWork) || !this->saveLayer(&mask_bounds, nullptr)) {
+        return;
+    }
 
     // Render and filter mask content.
     mask_node->renderMask(*this);
@@ -407,7 +514,9 @@ void SkSVGRenderContext::applyMask(const SkSVGFuncIRI& mask) {
     // Content layer
     SkPaint masking_paint;
     masking_paint.setBlendMode(SkBlendMode::kSrcIn);
-    fCanvas->saveLayer(mask_bounds, &masking_paint);
+    if (!this->saveLayer(&mask_bounds, &masking_paint)) {
+        return;
+    }
 
     // Content is also clipped to the specified mask bounds.
     fCanvas->clipRect(mask_bounds, true);

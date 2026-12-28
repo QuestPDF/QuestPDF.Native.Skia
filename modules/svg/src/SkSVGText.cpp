@@ -390,6 +390,10 @@ SkSVGTextContext::~SkSVGTextContext() {
 
 void SkSVGTextContext::shapeFragment(const SkString& txt, const SkSVGRenderContext& ctx,
                                      SkSVGXmlSpace xs) {
+    if (!ctx.spendWork(txt.size())) {
+        return;
+    }
+
     // https://www.w3.org/TR/SVG11/text.html#WhiteSpace
     // https://www.w3.org/TR/2008/REC-xml-20081126/#NT-S
     auto filterWSDefault = [this](SkUnichar ch) -> SkUnichar {
@@ -427,6 +431,10 @@ void SkSVGTextContext::shapeFragment(const SkString& txt, const SkSVGRenderConte
     fCurrentStroke = ctx.strokePaint();
 
     const auto font = ResolveFont(ctx);
+    // QuestPDF: the outline of a character is estimated as ten times the size of the font.
+    if (fCurrentStroke.has_value() && !ctx.spendDashes(10.0 * txt.size() * font.getSize())) {
+        return;
+    }
     fCurrentBaselineShift = ComputeBaselineShift(ctx.presentationContext(), font);
     fShapeBuffer.reserve(txt.size());
 

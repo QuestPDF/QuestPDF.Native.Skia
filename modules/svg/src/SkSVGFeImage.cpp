@@ -30,7 +30,7 @@ sk_sp<SkImageFilter> SkSVGFeImage::onMakeImageFilter(const SkSVGRenderContext& c
     // Load image and map viewbox (image bounds) to viewport (filter effects subregion).
     const SkRect viewport = this->resolveFilterSubregion(ctx, fctx);
     const auto imgInfo =
-            SkSVGImage::LoadImage(ctx.resourceProvider(), fHref, viewport, fPreserveAspectRatio);
+            SkSVGImage::LoadImage(ctx, fHref, viewport, fPreserveAspectRatio);
     if (!imgInfo.fImage) {
         return nullptr;
     }

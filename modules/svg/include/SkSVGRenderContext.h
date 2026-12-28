@@ -10,13 +10,16 @@
 
 #include "include/core/SkFontMgr.h"
 #include "include/core/SkFourByteTag.h"
+#include "include/core/SkImage.h"
 #include "include/core/SkM44.h"
 #include "include/core/SkPath.h"
 #include "include/core/SkRect.h"
 #include "include/core/SkRefCnt.h"
 #include "include/core/SkScalar.h"
 #include "include/core/SkSize.h"
+#include "include/core/SkString.h"
 #include "include/core/SkTypes.h"
+#include "include/pathops/SkPathOps.h"
 #include "modules/skshaper/include/SkShaper.h"
 #include "modules/skshaper/include/SkShaper_factory.h"
 #include "modules/svg/include/SkSVGAttribute.h"
@@ -29,11 +32,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <utility>
 
 class SkCanvas;
+class SkImageFilter;
 class SkPaint;
-class SkString;
 namespace skresources { class ResourceProvider; }
 
 class SK_API SkSVGLengthContext {
@@ -107,20 +111,103 @@ public:
 
     class BorrowedNode;
 
+    // QuestPDF: a tiny SVG from an untrusted source can describe a drawing which needs hours,
+    // gigabytes of memory, or more stack than the thread has. The limits stop such drawings after
+    // about 10-35 seconds in the worst cases measured (A4 at 288 DPI). They are not meant to be
+    // exact. When any limit is exceeded, nothing more is drawn, and
+    // SkSVGDOM::render() returns false.
+    struct Limits {
+        // Elements are drawn recursively, so nested elements and chains of references are limited
+        // to never exceed the size of the thread stack.
+        static constexpr int kMaxDepth = 320;
+        static constexpr int kPatternDepth = 32;  // a pattern is a picture, also drawn recursively
+        static constexpr int kMaxFilterEffects = 100;
+
+        // Raster backends allocate a bitmap of the canvas size for every open layer.
+        static constexpr int kMaxOpenLayers = 20;
+
+        // One unit is about a point of a path, a character or a dash. For comparison, a city map
+        // with 17'000 buildings needs about 1 million units.
+        static constexpr int64_t kMaxWork = 5'000'000;
+        static constexpr int64_t kElementWork = 25;
+        static constexpr int64_t kLayerWork = 2'000;  // also a use of a gradient or a pattern
+
+        // One unit is a filter effect which covers the whole canvas. Small ones are much faster.
+        static constexpr int kMaxFilterWork = 1'000;
+
+        static constexpr int64_t kMaxImagePixels = 150'000'000;  // the same as for a single image
+    };
+
     // State of a single drawing operation, shared by all of its contexts. It is never stored in
     // the SVG nodes: the same SkSVGDOM can be drawn by many threads at the same time.
     struct DrawingState {
         const BorrowedNode* fLastBorrowedNode = nullptr;
+
+        bool    fLimitExceeded = false;
+        int     fDepth = 0;
+        int     fOpenLayers = 0;
+        int64_t fRemainingWork = Limits::kMaxWork;
+        double  fRemainingFilterWork = Limits::kMaxFilterWork;
+        int64_t fRemainingImagePixels = Limits::kMaxImagePixels;
+
+        skia_private::THashMap<SkString, sk_sp<SkImage>> fImages;
     };
+
+    // Tracks the drawing depth, and counts the visited elements. Evaluates to false when the drawing
+    // should not continue.
+    // The cost should be higher than 1 for operations which use a lot of the stack.
+    class DepthScope {
+    public:
+        explicit DepthScope(const SkSVGRenderContext& ctx, int cost = 1)
+                : fState(ctx.fDrawingState), fCost(cost) {
+            fState->fDepth += fCost;
+            if (fState->fDepth > Limits::kMaxDepth) {
+                ctx.exceedLimit();
+            }
+            ctx.spendWork(Limits::kElementWork);
+        }
+        ~DepthScope() { fState->fDepth -= fCost; }
+
+        explicit operator bool() const { return !fState->fLimitExceeded; }
+
+    private:
+        DepthScope(const DepthScope&)            = delete;
+        DepthScope& operator=(const DepthScope&) = delete;
+
+        DrawingState* fState;
+        const int     fCost;
+    };
+
+    bool limitExceeded() const { return fDrawingState->fLimitExceeded; }
+
+    // The methods below return false when a limit is exceeded, and the drawing should stop.
+    bool exceedLimit() const { fDrawingState->fLimitExceeded = true; return false; }
+    bool spendWork(int64_t work) const;
+    // The bounds are in local coordinates. Slow effects have a higher cost than 1.
+    bool spendFilter(const SkImageFilter*, const SkRect& bounds, double effectCost) const;
+    // A dashed stroke of the given length, in local coordinates.
+    bool spendDashes(double length) const;
+
+    // Limited version of the canvas method. The layer is restored in the destructor.
+    bool saveLayer(const SkRect* bounds, const SkPaint*);
+
+    // Boolean operation, or an empty result when it fails or needs too much work.
+    std::optional<SkPath> combinePaths(const SkPath&, const SkPath&, SkPathOp) const;
+
+    // Images are decoded once for the whole drawing, and the total number of pixels is limited.
+    using ImageDecoder = sk_sp<SkImage> (*)(const sk_sp<skresources::ResourceProvider>&,
+                                            const SkSVGIRI&);
+    sk_sp<SkImage> loadImage(const SkSVGIRI&, ImageDecoder) const;
 
     // Scoped reference to a node. The node cannot be borrowed again by the same drawing operation
     // until this object is destroyed. Borrowed nodes form a list, from the last to the first one.
     class BorrowedNode {
     public:
         BorrowedNode(const SkSVGRenderContext& ctx, const SkSVGNode* node)
-                : fState(ctx.fDrawingState)
+                : fDepthScope(ctx)
+                , fState(ctx.fDrawingState)
                 , fPrevious(fState->fLastBorrowedNode)
-                , fNode(IsBorrowed(fPrevious, node) ? nullptr : node) {
+                , fNode(fDepthScope && !IsBorrowed(fPrevious, node) ? node : nullptr) {
             fState->fLastBorrowedNode = this;
         }
 
@@ -149,6 +236,7 @@ public:
             return false;
         }
 
+        DepthScope          fDepthScope;
         DrawingState*       fState;
         const BorrowedNode* fPrevious;
         const SkSVGNode*    fNode;
@@ -253,9 +341,12 @@ private:
     // Current object bounding box scope.
     const OBBScope                                fOBBScope;
 
-    // Used only by the outermost context, which starts the drawing operation.
-    DrawingState                                  fOwnDrawingState;
+    // Not empty only in the outermost context, which starts the drawing operation.
+    const std::unique_ptr<DrawingState>           fOwnDrawingState;
     DrawingState* const                           fDrawingState;
+
+    // Layers opened by this context. Restored in the destructor.
+    int                                           fOpenLayers = 0;
 };
 
 #endif // SkSVGRenderContext_DEFINED

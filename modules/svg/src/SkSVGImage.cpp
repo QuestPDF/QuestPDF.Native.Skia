@@ -62,14 +62,14 @@ static sk_sp<SkImage> LoadImage(const sk_sp<skresources::ResourceProvider>& rp,
     return imageAsset ? imageAsset->getFrameData(0).image : nullptr;
 }
 
-SkSVGImage::ImageInfo SkSVGImage::LoadImage(const sk_sp<skresources::ResourceProvider>& rp,
+SkSVGImage::ImageInfo SkSVGImage::LoadImage(const SkSVGRenderContext& ctx,
                                             const SkSVGIRI& iri,
                                             const SkRect& viewPort,
                                             SkSVGPreserveAspectRatio par) {
-    SkASSERT(rp);
+    SkASSERT(ctx.resourceProvider());
 
     // TODO: svg sources
-    sk_sp<SkImage> image = ::LoadImage(rp, iri);
+    sk_sp<SkImage> image = ctx.loadImage(iri, ::LoadImage);
     if (!image) {
         return {};
     }
@@ -89,7 +89,7 @@ void SkSVGImage::onRender(const SkSVGRenderContext& ctx) const {
     const SkSVGLengthContext& lctx = ctx.lengthContext();
     const SkRect viewPort = lctx.resolveRect(fX, fY, fWidth, fHeight);
 
-    const auto imgInfo = LoadImage(ctx.resourceProvider(), fHref, viewPort, fPreserveAspectRatio);
+    const auto imgInfo = LoadImage(ctx, fHref, viewPort, fPreserveAspectRatio);
     if (!imgInfo.fImage) {
         SkDEBUGF("can't render image: load image failed\n");
         return;

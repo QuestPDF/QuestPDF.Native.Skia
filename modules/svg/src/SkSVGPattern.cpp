@@ -69,6 +69,8 @@ const SkSVGPattern* SkSVGPattern::resolveHref(const SkSVGRenderContext& ctx,
                                               PatternAttributes* attrs) const {
     const SkSVGPattern *currentNode = this,
                        *contentNode = this;
+    // The references can form a loop. Such patterns are drawn as if the loop was not closed.
+    int remainingNodes = SkSVGRenderContext::Limits::kMaxDepth;
     do {
         // Bitwise OR to avoid short-circuiting.
         const bool didInherit =
@@ -88,14 +90,19 @@ const SkSVGPattern* SkSVGPattern::resolveHref(const SkSVGRenderContext& ctx,
             break;
         }
 
-        // TODO: reference loop mitigation.
         currentNode = currentNode->hrefTarget(ctx);
-    } while (currentNode);
+    } while (currentNode && --remainingNodes > 0);
 
     return contentNode;
 }
 
 bool SkSVGPattern::onAsPaint(const SkSVGRenderContext& ctx, SkPaint* paint) const {
+    const SkSVGRenderContext::DepthScope depthScope(
+            ctx, SkSVGRenderContext::Limits::kPatternDepth);
+    if (!depthScope) {
+        return false;
+    }
+
     PatternAttributes attrs;
     const auto* contentNode = this->resolveHref(ctx, &attrs);
 
@@ -110,6 +117,7 @@ bool SkSVGPattern::onAsPaint(const SkSVGRenderContext& ctx, SkPaint* paint) cons
     }
 
     const SkMatrix* patternTransform = SkOptAddressOrNull(attrs.fPatternTransform);
+
 
     SkPictureRecorder recorder;
     SkSVGRenderContext recordingContext(ctx, recorder.beginRecording(tile));

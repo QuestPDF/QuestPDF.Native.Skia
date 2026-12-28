@@ -93,8 +93,11 @@ public:
     /**
      * Render with the given container size, without storing it. In contrast to setContainerSize(),
      * it is safe to call this method on the same object from many threads at the same time.
+     *
+     * Returns false if the SVG is too complex to be drawn in a reasonable time and memory. The
+     * drawing is then incomplete, and should not be used. See SkSVGRenderContext::Limits.
      */
-    void render(SkCanvas*, const SkSize& containerSize) const;
+    [[nodiscard]] bool render(SkCanvas*, const SkSize& containerSize) const;
 
     /** Render the node with the given id as if it were the only child of the root. */
     void renderNode(SkCanvas*, SkSVGPresentationContext&, const char* id) const;

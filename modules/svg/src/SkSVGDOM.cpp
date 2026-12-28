@@ -294,13 +294,21 @@ static constexpr auto gTagFactories = std::to_array<SortedDictionaryEntry<sk_sp<
     { "use"                , []() -> sk_sp<SkSVGNode> { return SkSVGUse::Make();                 }},
 });
 
+// The elements are created, drawn and destroyed recursively, so the depth is limited to never
+// exceed the size of the thread stack.
+constexpr int kMaxNestingDepth = 256;
+
 struct ConstructionContext {
-    ConstructionContext(SkSVGIDMapper* mapper) : fParent(nullptr), fIDMapper(mapper) {}
+    ConstructionContext(SkSVGIDMapper* mapper, bool* nestedTooDeep)
+        : fParent(nullptr), fIDMapper(mapper), fNestedTooDeep(nestedTooDeep), fDepth(1) {}
     ConstructionContext(const ConstructionContext& other, const sk_sp<SkSVGNode>& newParent)
-        : fParent(newParent.get()), fIDMapper(other.fIDMapper) {}
+        : fParent(newParent.get()), fIDMapper(other.fIDMapper)
+        , fNestedTooDeep(other.fNestedTooDeep), fDepth(other.fDepth + 1) {}
 
     SkSVGNode*     fParent;
     SkSVGIDMapper* fIDMapper;
+    bool*          fNestedTooDeep;
+    int            fDepth;
 };
 
 bool set_string_attribute(const sk_sp<SkSVGNode>& node, const char* name, const char* value) {
@@ -361,6 +369,11 @@ sk_sp<SkSVGNode> construct_svg_node(const SkDOM& dom, const ConstructionContext&
     }
 
     SkASSERT(elemType == SkDOM::kElement_Type);
+
+    if (ctx.fDepth > kMaxNestingDepth) {
+        *ctx.fNestedTooDeep = true;
+        return nullptr;
+    }
 
     auto make_node = [](const ConstructionContext& ctx, const char* elem) -> sk_sp<SkSVGNode> {
         if (strcmp(elem, "svg") == 0) {
@@ -427,10 +440,11 @@ sk_sp<SkSVGDOM> SkSVGDOM::Builder::make(SkStream& str) const {
     }
 
     SkSVGIDMapper mapper;
-    ConstructionContext ctx(&mapper);
+    bool nestedTooDeep = false;
+    ConstructionContext ctx(&mapper, &nestedTooDeep);
 
     auto root = construct_svg_node(xmlDom, ctx, xmlDom.getRootNode());
-    if (!root || root->tag() != SkSVGTag::kSvg) {
+    if (!root || root->tag() != SkSVGTag::kSvg || nestedTooDeep) {
         return nullptr;
     }
 
@@ -468,23 +482,29 @@ SkSVGDOM::SkSVGDOM(sk_sp<SkSVGSVG> root,
 sk_sp<SkSVGDOM> SkSVGDOM::MakeFromStream(SkStream& str) { return Builder().make(str); }
 
 void SkSVGDOM::render(SkCanvas* canvas) const {
-    this->render(canvas, fContainerSize);
+    if (!this->render(canvas, fContainerSize)) {
+        SkDEBUGF("the SVG is too complex, and the drawing is incomplete\n");
+    }
 }
 
-void SkSVGDOM::render(SkCanvas* canvas, const SkSize& containerSize) const {
+bool SkSVGDOM::render(SkCanvas* canvas, const SkSize& containerSize) const {
     TRACE_EVENT0("skia", TRACE_FUNC);
-    if (fRoot) {
-        SkSVGLengthContext       lctx(containerSize);
-        SkSVGPresentationContext pctx;
-        fRoot->render(SkSVGRenderContext(canvas,
-                                         fFontMgr,
-                                         fResourceProvider,
-                                         fIDMapper,
-                                         lctx,
-                                         pctx,
-                                         {nullptr, nullptr},
-                                         fTextShapingFactory));
+    if (!fRoot) {
+        return true;
     }
+
+    SkSVGLengthContext       lctx(containerSize);
+    SkSVGPresentationContext pctx;
+    SkSVGRenderContext       ctx(canvas,
+                                 fFontMgr,
+                                 fResourceProvider,
+                                 fIDMapper,
+                                 lctx,
+                                 pctx,
+                                 {nullptr, nullptr},
+                                 fTextShapingFactory);
+    fRoot->render(ctx);
+    return !ctx.limitExceeded();
 }
 
 void SkSVGDOM::renderNode(SkCanvas* canvas, SkSVGPresentationContext& pctx, const char* id) const {

@@ -38,9 +38,21 @@ sk_sp<SkImageFilter> SkSVGFilter::buildFilterDAG(const SkSVGRenderContext& ctx) 
     SkSVGRenderContext localCtx(ctx);
     this->applyProperties(&localCtx);
     SkSVGColorspace cs = SkSVGColorspace::kSRGB;
+    int effects = 0;
+    double effectCost = 1;
     for (const auto& child : fChildren) {
         if (!SkSVGFe::IsFilterEffect(child)) {
             continue;
+        }
+
+        // Filter effects are created and drawn recursively.
+        if (++effects > SkSVGRenderContext::Limits::kMaxFilterEffects) {
+            ctx.exceedLimit();
+            return nullptr;
+        }
+        // These effects are many times slower than the other ones.
+        if (child->tag() == SkSVGTag::kFeMorphology || child->tag() == SkSVGTag::kFeTurbulence) {
+            effectCost = 20;
         }
 
         const auto& feNode = static_cast<const SkSVGFe&>(*child);
@@ -63,6 +75,10 @@ sk_sp<SkImageFilter> SkSVGFilter::buildFilterDAG(const SkSVGRenderContext& ctx) 
 
         // Unspecified 'in' and 'in2' inputs implicitly resolve to the previous filter's result.
         fctx.setPreviousResult(filter, filterSubregion, cs);
+    }
+
+    if (filter && !ctx.spendFilter(filter.get(), fctx.filterEffectsRegion(), effectCost)) {
+        return nullptr;
     }
 
     // Convert to final destination colorspace

@@ -10,9 +10,9 @@
 #include "include/core/SkPath.h"
 #include "include/pathops/SkPathOps.h"
 #include "include/private/SkAssert.h"
+#include "modules/svg/include/SkSVGRenderContext.h"
 
 #include <utility>
-class SkSVGRenderContext;
 
 SkSVGContainer::SkSVGContainer(SkSVGTag t) : INHERITED(t) { }
 
@@ -36,8 +36,14 @@ SkPath SkSVGContainer::onAsPath(const SkSVGRenderContext& ctx) const {
 
     for (int i = 0; i < fChildren.size(); ++i) {
         const SkPath childPath = fChildren[i]->asPath(ctx);
+        if (childPath.isEmpty()) {
+            continue;
+        }
 
-        if (auto result = Op(path, childPath, kUnion_SkPathOp)) {
+        // QuestPDF: boolean operations are limited, and the first path does not need any.
+        if (path.isEmpty()) {
+            path = childPath;
+        } else if (auto result = ctx.combinePaths(path, childPath, kUnion_SkPathOp)) {
             path = *result;
         }
     }

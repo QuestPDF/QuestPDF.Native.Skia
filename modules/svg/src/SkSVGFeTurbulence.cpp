@@ -12,6 +12,8 @@
 #include "include/effects/SkPerlinNoiseShader.h"
 #include "modules/svg/include/SkSVGAttributeParser.h"
 
+#include <algorithm>
+
 class SkImageFilter;
 class SkSVGFilterContext;
 class SkSVGRenderContext;
@@ -66,15 +68,19 @@ sk_sp<SkImageFilter> SkSVGFeTurbulence::onMakeImageFilter(const SkSVGRenderConte
                                                           const SkSVGFilterContext& fctx) const {
     const SkISize* tileSize = nullptr;  // TODO: needs filter element subregion properties
 
+    // QuestPDF: every octave has half of the amplitude of the previous one. More than 10 of them
+    // cannot be seen in 8-bit colors, but each one takes the same time.
+    const int octaves = std::min<int>(fNumOctaves, 10);
+
     sk_sp<SkShader> shader;
     switch (fTurbulenceType.fType) {
         case SkSVGFeTurbulenceType::Type::kTurbulence:
             shader = SkShaders::MakeTurbulence(
-                    fBaseFrequency.freqX(), fBaseFrequency.freqY(), fNumOctaves, fSeed, tileSize);
+                    fBaseFrequency.freqX(), fBaseFrequency.freqY(), octaves, fSeed, tileSize);
             break;
         case SkSVGFeTurbulenceType::Type::kFractalNoise:
             shader = SkShaders::MakeFractalNoise(
-                    fBaseFrequency.freqX(), fBaseFrequency.freqY(), fNumOctaves, fSeed, tileSize);
+                    fBaseFrequency.freqX(), fBaseFrequency.freqY(), octaves, fSeed, tileSize);
             break;
     }
 

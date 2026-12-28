@@ -34,6 +34,8 @@ protected:
 
     SkRect mapToParent(const SkRect&) const;
 
+    const SkSVGTransformType& transform() const { return fTransform; }
+
     SkRect onObjectBoundingBox(const SkSVGRenderContext& ) const final;
 
     virtual SkRect onTransformableObjectBoundingBox(const SkSVGRenderContext&) const;

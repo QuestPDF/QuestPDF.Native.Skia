@@ -43,7 +43,7 @@ public:
         sk_sp<SkImage> fImage;
         SkRect         fDst;
     };
-    static ImageInfo LoadImage(const sk_sp<skresources::ResourceProvider>&,
+    static ImageInfo LoadImage(const SkSVGRenderContext&,
                                const SkSVGIRI&,
                                const SkRect&,
                                SkSVGPreserveAspectRatio);

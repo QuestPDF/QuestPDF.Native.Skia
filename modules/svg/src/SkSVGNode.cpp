@@ -32,30 +32,48 @@ SkSVGNode::SkSVGNode(SkSVGTag t) : fTag(t) {
 SkSVGNode::~SkSVGNode() { }
 
 void SkSVGNode::render(const SkSVGRenderContext& ctx) const {
+    const SkSVGRenderContext::DepthScope depthScope(ctx);
+    if (!depthScope) {
+        return;
+    }
+
     SkSVGRenderContext localContext(ctx, this);
 
-    if (this->onPrepareToRender(&localContext)) {
+    if (this->onPrepareToRender(&localContext) && !ctx.limitExceeded()) {
         this->onRender(localContext);
     }
 }
 
 bool SkSVGNode::asPaint(const SkSVGRenderContext& ctx, SkPaint* paint) const {
+    const SkSVGRenderContext::DepthScope depthScope(ctx);
+    if (!depthScope || !ctx.spendWork(SkSVGRenderContext::Limits::kLayerWork)) {
+        return false;
+    }
+
     SkSVGRenderContext localContext(ctx);
 
     return this->onPrepareToRender(&localContext) && this->onAsPaint(localContext, paint);
 }
 
 SkPath SkSVGNode::asPath(const SkSVGRenderContext& ctx) const {
+    const SkSVGRenderContext::DepthScope depthScope(ctx);
+    if (!depthScope) {
+        return SkPath();
+    }
+
     SkSVGRenderContext localContext(ctx);
     if (!this->onPrepareToRender(&localContext)) {
         return SkPath();
     }
 
     SkPath path = this->onAsPath(localContext);
+    if (!ctx.spendWork(path.countPoints())) {
+        return SkPath();
+    }
 
     if (const auto* clipPath = localContext.clipPath()) {
         // There is a clip-path present on the current node.
-        if (auto result = Op(path, *clipPath, kIntersect_SkPathOp)) {
+        if (auto result = ctx.combinePaths(path, *clipPath, kIntersect_SkPathOp)) {
             path = *result;
         }
     }
@@ -64,6 +82,11 @@ SkPath SkSVGNode::asPath(const SkSVGRenderContext& ctx) const {
 }
 
 SkRect SkSVGNode::objectBoundingBox(const SkSVGRenderContext& ctx) const {
+    const SkSVGRenderContext::DepthScope depthScope(ctx);
+    if (!depthScope) {
+        return SkRect::MakeEmpty();
+    }
+
     return this->onObjectBoundingBox(ctx);
 }
 
